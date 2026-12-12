@@ -1,9 +1,12 @@
 #include <SDL.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iostream>
 #include <random>
 #include <vector>
+#include "CirclePhysics.h"
+#include "CreateCircle.h"
 
 const int SCREEN_WIDTH = 1600;
 const int SCREEN_HEIGHT = 800;
@@ -52,6 +55,25 @@ int main(int argc, char* argv[]) {
     }
 
     std::vector<Material> grid(gridWidth * gridHeight, Material::Empty);
+    Circle circle{ SCREEN_WIDTH * 0.5f, 100.0f, 24, 120.0f, 0.0f };
+    const TerrainCollision overlapsTerrain = [&](const Circle& body) {
+        const int minX = (std::max)(0, static_cast<int>(std::floor((body.x - body.radius) / cellSize)));
+        const int maxX = (std::min)(gridWidth - 1, static_cast<int>((body.x + body.radius) / cellSize));
+        const int minY = (std::max)(0, static_cast<int>(std::floor((body.y - body.radius) / cellSize)));
+        const int maxY = (std::min)(gridHeight - 1, static_cast<int>((body.y + body.radius) / cellSize));
+        for (int y = minY; y <= maxY; ++y) {
+            for (int x = minX; x <= maxX; ++x) {
+                const Material material = grid[index(x, y)];
+                if ((material == Material::Sand || material == Material::Stone) &&
+                    circleIntersectsCell(body, x, y, cellSize)) return true;
+            }
+        }
+        return false;
+    };
+    const auto cellIsEmpty = [&](int x, int y) {
+        return grid[index(x, y)] == Material::Empty &&
+            !circleIntersectsCell(circle, x, y, cellSize);
+    };
     // Fixed seed reproduces the same physics for the same inputs on each tick.
     constexpr std::uint32_t simulationSeed = 12345;
     std::mt19937 random(simulationSeed);
@@ -102,12 +124,15 @@ int main(int argc, char* argv[]) {
                     for (int ox = -1; ox <= 1; ++ox) {
                         int sx = gx + ox;
                         int sy = gy + oy;
-                        if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight) {
+                        if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight &&
+                            cellIsEmpty(sx, sy)) {
                             grid[index(sx, sy)] = Material::Sand;
                         }
                     }
                 }
             }
+
+            updateCirclePhysics(circle, SCREEN_WIDTH, SCREEN_HEIGHT, static_cast<float>(dt), overlapsTerrain);
 
             // --- SAND PHYSICS: Bottom-up update ---
             const int startX = scanLeftToRight ? 0 : gridWidth - 1;
@@ -117,7 +142,7 @@ int main(int argc, char* argv[]) {
                 for (int x = startX; x != endX; x += stepX) {
                     if (grid[index(x, y)] == Material::Sand) {
                         // Move down if possible
-                        if (grid[index(x, y + 1)] == Material::Empty) {
+                        if (cellIsEmpty(x, y + 1)) {
                             grid[index(x, y + 1)] = Material::Sand;
                             grid[index(x, y)] = Material::Empty;
                         }
@@ -128,7 +153,7 @@ int main(int argc, char* argv[]) {
                                 const int direction = attempt == 0 ? firstDirection : -firstDirection;
                                 const int nextX = x + direction;
                                 if (nextX >= 0 && nextX < gridWidth &&
-                                    grid[index(nextX, y + 1)] == Material::Empty) {
+                                    cellIsEmpty(nextX, y + 1)) {
                                     grid[index(nextX, y + 1)] = Material::Sand;
                                     grid[index(x, y)] = Material::Empty;
                                     break;
@@ -155,6 +180,10 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
+
+        SDL_SetRenderDrawColor(renderer, 110, 190, 240, 255);
+        drawCircle(renderer, static_cast<int>(std::lround(circle.x)),
+            static_cast<int>(std::lround(circle.y)), circle.radius);
 
         SDL_RenderPresent(renderer);
     }
