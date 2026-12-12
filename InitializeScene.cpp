@@ -1,4 +1,5 @@
 #include <SDL.h>
+#include <algorithm>
 #include <cstdint>
 #include <iostream>
 #include <random>
@@ -60,7 +61,17 @@ int main(int argc, char* argv[]) {
     bool mouseHeld = false;
     SDL_Event event;
 
+    constexpr double dt = 1.0 / 60.0;
+    double accumulator = 0.0;
+    const double performanceFrequency = static_cast<double>(SDL_GetPerformanceFrequency());
+    Uint64 previousCounter = SDL_GetPerformanceCounter();
+
     while (!quit) {
+        const Uint64 currentCounter = SDL_GetPerformanceCounter();
+        const double frameTime = static_cast<double>(currentCounter - previousCounter) / performanceFrequency;
+        previousCounter = currentCounter;
+        accumulator += (std::min)(frameTime, 0.25);
+
         // --- HANDLE EVENTS ---
         while (SDL_PollEvent(&event)) {
             if (event.type == SDL_QUIT) {
@@ -74,54 +85,62 @@ int main(int argc, char* argv[]) {
             }
         }
 
-        // --- SPAWN SAND WHERE MOUSE IS HELD ---
-        if (mouseHeld) {
-            int mouseX, mouseY;
-            SDL_GetMouseState(&mouseX, &mouseY);
-            int gx = mouseX / cellSize;
-            int gy = mouseY / cellSize;
-            // You can spawn a "cluster" for a thicker stream of sand:
-            for (int oy = -1; oy <= 1; ++oy) {
-                for (int ox = -1; ox <= 1; ++ox) {
-                    int sx = gx + ox;
-                    int sy = gy + oy;
-                    if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight) {
-                        grid[index(sx, sy)] = Material::Sand;
+        if (quit) {
+            break;
+        }
+
+        int mouseX, mouseY;
+        SDL_GetMouseState(&mouseX, &mouseY);
+
+        while (accumulator >= dt) {
+            // --- SPAWN SAND WHERE MOUSE IS HELD ---
+            if (mouseHeld) {
+                int gx = mouseX / cellSize;
+                int gy = mouseY / cellSize;
+                // You can spawn a "cluster" for a thicker stream of sand:
+                for (int oy = -1; oy <= 1; ++oy) {
+                    for (int ox = -1; ox <= 1; ++ox) {
+                        int sx = gx + ox;
+                        int sy = gy + oy;
+                        if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight) {
+                            grid[index(sx, sy)] = Material::Sand;
+                        }
                     }
                 }
             }
-        }
 
-        // --- SAND PHYSICS: Bottom-up update ---
-        const int startX = scanLeftToRight ? 0 : gridWidth - 1;
-        const int endX = scanLeftToRight ? gridWidth : -1;
-        const int stepX = scanLeftToRight ? 1 : -1;
-        for (int y = gridHeight - 2; y >= 0; --y) {
-            for (int x = startX; x != endX; x += stepX) {
-                if (grid[index(x, y)] == Material::Sand) {
-                    // Move down if possible
-                    if (grid[index(x, y + 1)] == Material::Empty) {
-                        grid[index(x, y + 1)] = Material::Sand;
-                        grid[index(x, y)] = Material::Empty;
-                    }
-                    else {
-                        // Use a generator bit for a reproducible, equal preference.
-                        const int firstDirection = (random() & 1u) == 0 ? -1 : 1;
-                        for (int attempt = 0; attempt < 2; ++attempt) {
-                            const int direction = attempt == 0 ? firstDirection : -firstDirection;
-                            const int nextX = x + direction;
-                            if (nextX >= 0 && nextX < gridWidth &&
-                                grid[index(nextX, y + 1)] == Material::Empty) {
-                                grid[index(nextX, y + 1)] = Material::Sand;
-                                grid[index(x, y)] = Material::Empty;
-                                break;
+            // --- SAND PHYSICS: Bottom-up update ---
+            const int startX = scanLeftToRight ? 0 : gridWidth - 1;
+            const int endX = scanLeftToRight ? gridWidth : -1;
+            const int stepX = scanLeftToRight ? 1 : -1;
+            for (int y = gridHeight - 2; y >= 0; --y) {
+                for (int x = startX; x != endX; x += stepX) {
+                    if (grid[index(x, y)] == Material::Sand) {
+                        // Move down if possible
+                        if (grid[index(x, y + 1)] == Material::Empty) {
+                            grid[index(x, y + 1)] = Material::Sand;
+                            grid[index(x, y)] = Material::Empty;
+                        }
+                        else {
+                            // Use a generator bit for a reproducible, equal preference.
+                            const int firstDirection = (random() & 1u) == 0 ? -1 : 1;
+                            for (int attempt = 0; attempt < 2; ++attempt) {
+                                const int direction = attempt == 0 ? firstDirection : -firstDirection;
+                                const int nextX = x + direction;
+                                if (nextX >= 0 && nextX < gridWidth &&
+                                    grid[index(nextX, y + 1)] == Material::Empty) {
+                                    grid[index(nextX, y + 1)] = Material::Sand;
+                                    grid[index(x, y)] = Material::Empty;
+                                    break;
+                                }
                             }
                         }
                     }
                 }
             }
+            scanLeftToRight = !scanLeftToRight;
+            accumulator -= dt;
         }
-        scanLeftToRight = !scanLeftToRight;
 
         // --- RENDERING ---
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); // Black background
@@ -138,7 +157,6 @@ int main(int argc, char* argv[]) {
         }
 
         SDL_RenderPresent(renderer);
-        SDL_Delay(16); // ~60 FPS
     }
 
     SDL_DestroyRenderer(renderer);
