@@ -4,6 +4,7 @@
             "name": "Win32",
             "includePath": [
                 "${workspaceFolder}",
+                "${workspaceFolder}/third_party/imgui",
                 "C:/Program Files/SDL2 2.30.10/SDL2-devel-2.30.10-VC/SDL2-2.30.10/include"
             ],
             "defines": ["_DEBUG", "_CONSOLE", "UNICODE", "_UNICODE"],

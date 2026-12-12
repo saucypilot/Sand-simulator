@@ -199,14 +199,15 @@ int main(int, char **) {
         ImGui::SeparatorText("Materials");
         for (int i = 1; i <= int(Material::Ash); ++i) {
             auto m = Material(i);
-            auto p = properties(m);
-            ImGui::ColorButton(p.name, {p.r / 255.f, p.g / 255.f, p.b / 255.f, 1},
-                               ImGuiColorEditFlags_NoTooltip, {13, 13});
-            if (ImGui::IsItemClicked())
+            const auto &p = properties(m);
+            ImGui::PushID(i);
+            if (ImGui::ColorButton("##swatch", {p.r / 255.f, p.g / 255.f, p.b / 255.f, 1},
+                                   ImGuiColorEditFlags_NoTooltip | ImGuiColorEditFlags_NoDragDrop, {13, 13}))
                 brush = m;
             ImGui::SameLine();
             if (ImGui::Selectable(p.name, m == brush))
                 brush = m;
+            ImGui::PopID();
         }
         ImGui::SeparatorText("Brush");
         ImGui::SetNextItemWidth(-1);
