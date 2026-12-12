@@ -1,5 +1,6 @@
 #include <SDL.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <iostream>
@@ -24,6 +25,23 @@ enum class Material : std::uint8_t {
 
 inline int index(int x, int y) {
     return y * gridWidth + x;
+}
+
+constexpr int chunkSize = 32;
+constexpr int chunkColumns = (gridWidth + chunkSize - 1) / chunkSize;
+constexpr int chunkRows = (gridHeight + chunkSize - 1) / chunkSize;
+using ChunkFlags = std::array<bool, chunkColumns * chunkRows>;
+
+void wakeRegion(ChunkFlags& flags, int left, int top, int right, int bottom) {
+    const int firstColumn = (std::max)(0, left) / chunkSize;
+    const int lastColumn = (std::min)(gridWidth - 1, right) / chunkSize;
+    const int firstRow = (std::max)(0, top) / chunkSize;
+    const int lastRow = (std::min)(gridHeight - 1, bottom) / chunkSize;
+    for (int row = firstRow; row <= lastRow; ++row) {
+        for (int column = firstColumn; column <= lastColumn; ++column) {
+            flags[row * chunkColumns + column] = true;
+        }
+    }
 }
 
 // Main entry point
@@ -77,6 +95,7 @@ int main(int argc, char* argv[]) {
     // Fixed seed reproduces the same physics for the same inputs on each tick.
     constexpr std::uint32_t simulationSeed = 12345;
     std::mt19937 random(simulationSeed);
+    ChunkFlags active{};
     bool scanLeftToRight = true;
 
     bool quit = false;
@@ -127,42 +146,68 @@ int main(int argc, char* argv[]) {
                         if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight &&
                             cellIsEmpty(sx, sy)) {
                             grid[index(sx, sy)] = Material::Sand;
+                            wakeRegion(active, sx, sy, sx, sy);
                         }
                     }
                 }
             }
 
+            const Circle previousCircle = circle;
             updateCirclePhysics(circle, SCREEN_WIDTH, SCREEN_HEIGHT, static_cast<float>(dt), overlapsTerrain);
 
-            // --- SAND PHYSICS: Bottom-up update ---
-            const int startX = scanLeftToRight ? 0 : gridWidth - 1;
-            const int endX = scanLeftToRight ? gridWidth : -1;
+            if (circle.x != previousCircle.x || circle.y != previousCircle.y) {
+                // Only the old footprint can expose a newly available destination.
+                const int left = static_cast<int>((previousCircle.x - circle.radius) / cellSize);
+                const int right = static_cast<int>((previousCircle.x + circle.radius) / cellSize);
+                const int top = static_cast<int>((previousCircle.y - circle.radius) / cellSize);
+                const int bottom = static_cast<int>((previousCircle.y + circle.radius) / cellSize);
+                wakeRegion(active, left - 1, top - 1, right + 1, bottom);
+            }
+
+            ChunkFlags nextActive{};
             const int stepX = scanLeftToRight ? 1 : -1;
             for (int y = gridHeight - 2; y >= 0; --y) {
-                for (int x = startX; x != endX; x += stepX) {
-                    if (grid[index(x, y)] == Material::Sand) {
-                        // Move down if possible
-                        if (cellIsEmpty(x, y + 1)) {
-                            grid[index(x, y + 1)] = Material::Sand;
-                            grid[index(x, y)] = Material::Empty;
-                        }
-                        else {
-                            // Use a generator bit for a reproducible, equal preference.
-                            const int firstDirection = (random() & 1u) == 0 ? -1 : 1;
-                            for (int attempt = 0; attempt < 2; ++attempt) {
-                                const int direction = attempt == 0 ? firstDirection : -firstDirection;
-                                const int nextX = x + direction;
-                                if (nextX >= 0 && nextX < gridWidth &&
-                                    cellIsEmpty(nextX, y + 1)) {
-                                    grid[index(nextX, y + 1)] = Material::Sand;
-                                    grid[index(x, y)] = Material::Empty;
-                                    break;
-                                }
+                const int chunkRow = y / chunkSize;
+                // Skip a whole band when none of its chunks can change.
+                if (y == gridHeight - 2 || y % chunkSize == chunkSize - 1) {
+                    const auto first = active.begin() + chunkRow * chunkColumns;
+                    if (std::find(first, first + chunkColumns, true) == first + chunkColumns) {
+                        y = chunkRow * chunkSize;
+                        continue;
+                    }
+                }
+                for (int n = 0; n < chunkColumns; ++n) {
+                    const int column = scanLeftToRight ? n : chunkColumns - 1 - n;
+                    if (!active[chunkRow * chunkColumns + column]) continue;
+
+                    const int left = column * chunkSize;
+                    const int right = (std::min)(left + chunkSize, gridWidth);
+                    const int start = scanLeftToRight ? left : right - 1;
+                    const int end = scanLeftToRight ? right : left - 1;
+                    for (int x = start; x != end; x += stepX) {
+                        if (grid[index(x, y)] != Material::Sand) continue;
+
+                        int destination = x;
+                        if (!cellIsEmpty(x, y + 1)) {
+                            const int direction = (random() & 1u) == 0 ? -1 : 1;
+                            destination = x + direction;
+                            if (destination < 0 || destination >= gridWidth ||
+                                !cellIsEmpty(destination, y + 1)) {
+                                destination = x - direction;
+                                if (destination < 0 || destination >= gridWidth ||
+                                    !cellIsEmpty(destination, y + 1)) continue;
                             }
                         }
+
+                        grid[index(destination, y + 1)] = Material::Sand;
+                        grid[index(x, y)] = Material::Empty;
+                        // Grains above the vacancy can still move in this bottom-up pass.
+                        wakeRegion(active, x - 1, y - 1, x + 1, y);
+                        wakeRegion(nextActive, x - 1, y - 1, x + 1, y + 1);
                     }
                 }
             }
+            active = nextActive;
             scanLeftToRight = !scanLeftToRight;
             accumulator -= dt;
         }
