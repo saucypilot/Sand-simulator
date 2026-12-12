@@ -1,16 +1,25 @@
 #include <SDL.h>
+#include <cstdint>
 #include <iostream>
 #include <vector>
 
 const int SCREEN_WIDTH = 1600;
 const int SCREEN_HEIGHT = 800;
-const int cellSize = 3; // Each "sand grain" is a 3x3 pixel square
+const int cellSize = 3;
 
 const int gridWidth = SCREEN_WIDTH / cellSize;
 const int gridHeight = SCREEN_HEIGHT / cellSize;
 
-// Define sand grid cell states
-enum CellType { EMPTY, SAND };
+enum class Material : std::uint8_t {
+    Empty,
+    Sand,
+    Water,
+    Stone
+};
+
+inline int index(int x, int y) {
+    return y * gridWidth + x;
+}
 
 // Main entry point
 int main(int argc, char* argv[]) {
@@ -40,8 +49,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
 
-    // The 2D sand grid
-    std::vector<std::vector<CellType>> grid(gridHeight, std::vector<CellType>(gridWidth, EMPTY));
+    std::vector<Material> grid(gridWidth * gridHeight, Material::Empty);
 
     bool quit = false;
     bool mouseHeld = false;
@@ -73,7 +81,7 @@ int main(int argc, char* argv[]) {
                     int sx = gx + ox;
                     int sy = gy + oy;
                     if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight) {
-                        grid[sy][sx] = SAND;
+                        grid[index(sx, sy)] = Material::Sand;
                     }
                 }
             }
@@ -82,21 +90,21 @@ int main(int argc, char* argv[]) {
         // --- SAND PHYSICS: Bottom-up update ---
         for (int y = gridHeight - 2; y >= 0; --y) {
             for (int x = 0; x < gridWidth; ++x) {
-                if (grid[y][x] == SAND) {
+                if (grid[index(x, y)] == Material::Sand) {
                     // Move down if possible
-                    if (grid[y + 1][x] == EMPTY) {
-                        grid[y + 1][x] = SAND;
-                        grid[y][x] = EMPTY;
+                    if (grid[index(x, y + 1)] == Material::Empty) {
+                        grid[index(x, y + 1)] = Material::Sand;
+                        grid[index(x, y)] = Material::Empty;
                     }
                     // Or diagonally down-left
-                    else if (x > 0 && grid[y + 1][x - 1] == EMPTY) {
-                        grid[y + 1][x - 1] = SAND;
-                        grid[y][x] = EMPTY;
+                    else if (x > 0 && grid[index(x - 1, y + 1)] == Material::Empty) {
+                        grid[index(x - 1, y + 1)] = Material::Sand;
+                        grid[index(x, y)] = Material::Empty;
                     }
                     // Or diagonally down-right
-                    else if (x < gridWidth - 1 && grid[y + 1][x + 1] == EMPTY) {
-                        grid[y + 1][x + 1] = SAND;
-                        grid[y][x] = EMPTY;
+                    else if (x < gridWidth - 1 && grid[index(x + 1, y + 1)] == Material::Empty) {
+                        grid[index(x + 1, y + 1)] = Material::Sand;
+                        grid[index(x, y)] = Material::Empty;
                     }
                 }
             }
@@ -109,7 +117,7 @@ int main(int argc, char* argv[]) {
         SDL_SetRenderDrawColor(renderer, 194, 178, 128, 255); // Sand color (light brown)
         for (int y = 0; y < gridHeight; ++y) {
             for (int x = 0; x < gridWidth; ++x) {
-                if (grid[y][x] == SAND) {
+                if (grid[index(x, y)] == Material::Sand) {
                     SDL_Rect rect = { x * cellSize, y * cellSize, cellSize, cellSize };
                     SDL_RenderFillRect(renderer, &rect);
                 }
