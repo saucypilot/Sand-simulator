@@ -361,3 +361,6 @@ MigrationBackup/
 
 # Fody - auto-generated XML schema
 FodyWeavers.xsd
+# Local editor scene slots
+SandEngine-[1-9].sand
+SandEngine-[1-9].sand.tmp

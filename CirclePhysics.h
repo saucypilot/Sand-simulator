@@ -13,7 +13,7 @@ struct Circle {
 using TerrainCollision = std::function<bool(const Circle&)>;
 
 void updateCirclePhysics(Circle& circle, int screenWidth, int screenHeight,
-    float dt, const TerrainCollision& overlapsTerrain = {});
+    float dt, const TerrainCollision& overlapsTerrain = {}, float gravityScale = 1.0f);
 
 bool circleIntersectsCell(const Circle& circle, int x, int y, int cellSize);
 

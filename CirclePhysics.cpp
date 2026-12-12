@@ -13,7 +13,7 @@ bool circleIntersectsCell(const Circle& circle, int x, int y, int cellSize) {
 }
 
 void updateCirclePhysics(Circle& circle, int screenWidth, int screenHeight,
-    float dt, const TerrainCollision& overlapsTerrain) {
+    float dt, const TerrainCollision& overlapsTerrain, float gravityScale) {
     if (dt <= 0.0f) return;
 
     constexpr float gravity = 2880.0f; // Pixels per second squared.
@@ -36,7 +36,7 @@ void updateCirclePhysics(Circle& circle, int screenWidth, int screenHeight,
         circle.velX *= std::pow(0.98f, dt * 60.0f);
         if (std::abs(circle.velX) < 1.0f) circle.velX = 0.0f;
     } else {
-        circle.velY += gravity * dt;
+        circle.velY += gravity * gravityScale * dt;
     }
 
     // At most one pixel per substep prevents tunneling through thin terrain.

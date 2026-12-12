@@ -136,12 +136,25 @@
     <ClCompile Include="CirclePhysics.cpp" />
     <ClCompile Include="CreateCircle.cpp" />
     <ClCompile Include="InitializeScene.cpp" />
+    <ClCompile Include="third_party/imgui/imgui.cpp" />
+    <ClCompile Include="third_party/imgui/imgui_draw.cpp" />
+    <ClCompile Include="third_party/imgui/imgui_widgets.cpp" />
+    <ClCompile Include="third_party/imgui/imgui_tables.cpp" />
+    <ClCompile Include="third_party/imgui/backends/imgui_impl_sdl2.cpp" />
+    <ClCompile Include="third_party/imgui/backends/imgui_impl_sdlrenderer2.cpp" />
+
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="EditorScene.h" />
+    <ClInclude Include="MaterialWorld.h" />
     <ClInclude Include="CirclePhysics.h" />
     <ClInclude Include="CreateCircle.h" />
   </ItemGroup>
+  <ItemDefinitionGroup><ClCompile><AdditionalIncludeDirectories>$(ProjectDir)third_party/imgui;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories></ClCompile></ItemDefinitionGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <Target Name="CopySDLRuntime" AfterTargets="Build" Condition="'$(Platform)'=='x64' And Exists('$(ProjectDir)SDL2.dll')">
+    <Copy SourceFiles="$(ProjectDir)SDL2.dll" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
   <ImportGroup Label="ExtensionTargets">
   </ImportGroup>
 </Project>

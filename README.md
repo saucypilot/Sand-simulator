@@ -1,35 +1,31 @@
-# Circle and Sand Physics Simulation (SDL2)
+# SandEngine simulation editor
 
-This project is a graphical simulation built using **SDL2**, modeling a dynamic interaction of two elements:
-- **Sand particles** that follow simple granular physics
-- **Bouncing circles** affected by gravity and wall/floor collisions
+A fixed-step SDL2 sandbox with falling grains, flowing liquids, rising gases, heat transfer, and a moving rigid circle.
 
-It demonstrates physics concepts such as gravity, velocity damping, and collision response in a real-time interactive environment.
+Select a material in the palette or use its keyboard shortcut. Drag on the canvas to paint. Use the radius slider to change the circular brush. Enable **Place emitters**, then click the canvas to place a source that emits the selected material and radius each tick.
 
-## Features
+**Space** toggles playback. **N** pauses and advances exactly one tick. Painting also works while paused. The diagnostics panel shows frame rate, CPU time for the last physics tick, occupied cells, awake chunks, and the material and temperature under the cursor. Adjust simulation speed and gravity in the same panel.
 
-- Real-time simulation of falling sand particles using a grid-based approach
-- A starting circle with gravity, bounce, friction, and collisions with sand and screen boundaries
-- Custom circle drawing using midpoint circle algorithm
-- Interactive: click and hold to spawn sand
-- Built on top of SDL2 for 2D graphics rendering
+Scroll over the canvas to zoom around the pointer and drag with the middle mouse button to pan. Use **View > Fit world** to restore the full view. **Debug** switches between SDL accelerated and software rendering. Both renderers use the same CPU simulation.
 
-## File Overview
+Use **File** to select one of nine scene slots. **Save** and **Load** use SandEngine-1.sand through SandEngine-9.sand in the working directory. A snapshot includes particles and their physical state, random generator, tick, sleeping chunks, emitters, gravity, and the circle. Loading pauses playback. Reset clears the scene after confirmation.
 
-| File | Purpose |
-|------|---------|
-| `InitializeScene.cpp` | Main entry point. Initializes SDL, handles the event loop, mouse input, and sand simulation logic. |
-| `CirclePhysics.h / CirclePhysics.cpp` | Defines the `Circle` struct and handles physics updates (gravity, bounce, friction). |
-| `CreateCircle.h / CreateCircle.cpp` | Implements the custom circle drawing routine using SDL_Renderer. |
+| Key | Material | Key | Material |
+| --- | --- | --- | --- |
+| 1 | Sand | 7 | Wood |
+| 2 | Stone | 8 | Ice |
+| 3 | Water | 9 | Steam |
+| 4 | Oil | 0 | Lava |
+| 5 | Smoke | - | Metal |
+| 6 | Fire | = | Ash |
 
-## How It Works
+Try drawing a stone basin and pouring oil and water into it. Water sinks beneath oil. Sand can sink through both. Lava flows once every five ticks and turns to stone as it cools. Direct lava-water contact produces stone and steam. Smoke and steam rise and spread sideways.
 
-- **Sand Simulation**: A contiguous grid stores byte-sized `Material` values. Sand moves bottom-up with seeded random diagonal preference and alternating horizontal traversal. Spawning and movement respect the circle's solid area.
-- **Circle Physics**: A blue circle starts near the top of the scene. It collides with sand cells and screen boundaries, using small movement steps to avoid tunneling. Low-speed contacts settle, and support is checked each tick so the circle falls when sand moves away. Velocities use pixels per second.
-- **Timing**: Spawning and physics run at a fixed 60 Hz, independently of rendering. Elapsed frame time is capped at 0.25 seconds.
-- **Rendering**: SDL is used to draw sand particles as filled rectangles and circles as outlines using calculated points.
+Heat moves between occupied cells and gradually dissipates toward 20 °C. Ice melts at 1 °C, water freezes at -1 °C and boils at 100 °C, and steam condenses at 90 °C. Wood ignites at 230 °C and oil at 180 °C. Fire heats its neighbors, releases smoke into available space above it, and leaves ash. These thresholds and rates are gameplay approximations.
 
-The current contact model treats sand as solid terrain for the circle. Sinking, pushing grains, water displacement, rotation, and collisions between multiple bodies are future extensions. Water and stone enum values are reserved; only sand can currently be painted.
+Hold the right mouse button on metal to apply an electrical pulse. Connected metal cells carry the pulse and light up yellow until their charge decays. Metal also conducts heat quickly.
+
+The circle collides with grains and solids. It displaces liquid and gas into nearby free cells when an outlet is available. The simulation runs at 60 ticks per second using seeded randomness and 32 x 32 active chunks. Material IDs, temperature, velocity, charge, and age occupy separate arrays.
 
 ## Dependencies
 
@@ -40,10 +36,11 @@ The current contact model treats sand as solid terrain for the circle. Sinking, 
 
 ## Building
 
-Compile using a C++ compiler with SDL2 linked. Example using `g++`:
+Dear ImGui v1.91.9b and its SDL2 backends are included in third_party/imgui with their MIT license. On Windows, build the Visual Studio project using Debug x64 and place SDL2.dll beside the executable. On systems with sdl2-config, build with:
 
 ```bash
-g++ InitializeScene.cpp CirclePhysics.cpp CreateCircle.cpp -o sim -lSDL2
+g++ -std=c++14 $(sdl2-config --cflags) -Ithird_party/imgui InitializeScene.cpp CirclePhysics.cpp \
+  third_party/imgui/*.cpp third_party/imgui/backends/*.cpp -o sim $(sdl2-config --libs)
 ```
 
 Then run with:
@@ -67,3 +64,5 @@ g++ -std=c++14 -I. tests/CirclePhysicsTests.cpp CirclePhysics.cpp -o circle-test
 ./circle-tests
 ```
 ![ezgif com-video-to-gif-converter](https://github.com/user-attachments/assets/ce006b26-90b1-430d-991c-ea1b03ab97e4)
+
+Build the material interaction checks with the same compiler flags using tests/MaterialWorldTests.cpp as the only source file.

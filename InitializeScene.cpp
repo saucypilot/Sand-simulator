@@ -1,241 +1,379 @@
 #include <SDL.h>
-#include <algorithm>
-#include <array>
-#include <cmath>
-#include <cstdint>
 #include <iostream>
-#include <random>
-#include <vector>
-#include "CirclePhysics.h"
-#include "CreateCircle.h"
+#include "EditorScene.h"
+#include "imgui.h"
+#include "backends/imgui_impl_sdl2.h"
+#include "backends/imgui_impl_sdlrenderer2.h"
 
-const int SCREEN_WIDTH = 1600;
-const int SCREEN_HEIGHT = 800;
-const int cellSize = 3;
+struct Display {
+    SDL_Window *window;
+    SDL_Renderer *renderer = nullptr;
+    SDL_Texture *texture = nullptr;
+    bool accelerated = false;
 
-const int gridWidth = SCREEN_WIDTH / cellSize;
-const int gridHeight = SCREEN_HEIGHT / cellSize;
-
-enum class Material : std::uint8_t {
-    Empty,
-    Sand,
-    Water,
-    Stone
+    bool open(bool gpu) {
+        renderer = SDL_CreateRenderer(
+            window, -1, gpu ? SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC : SDL_RENDERER_SOFTWARE);
+        if (!renderer)
+            return false;
+        texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                    gridWidth, gridHeight);
+        if (!texture) {
+            SDL_DestroyRenderer(renderer);
+            renderer = nullptr;
+            return false;
+        }
+        accelerated = gpu;
+        ImGui_ImplSDL2_InitForSDLRenderer(window, renderer);
+        ImGui_ImplSDLRenderer2_Init(renderer);
+        return true;
+    }
+    void close() {
+        ImGui_ImplSDLRenderer2_Shutdown();
+        ImGui_ImplSDL2_Shutdown();
+        SDL_DestroyTexture(texture);
+        SDL_DestroyRenderer(renderer);
+        texture = nullptr;
+        renderer = nullptr;
+    }
 };
 
-inline int index(int x, int y) {
-    return y * gridWidth + x;
-}
-
-constexpr int chunkSize = 32;
-constexpr int chunkColumns = (gridWidth + chunkSize - 1) / chunkSize;
-constexpr int chunkRows = (gridHeight + chunkSize - 1) / chunkSize;
-using ChunkFlags = std::array<bool, chunkColumns * chunkRows>;
-
-void wakeRegion(ChunkFlags& flags, int left, int top, int right, int bottom) {
-    const int firstColumn = (std::max)(0, left) / chunkSize;
-    const int lastColumn = (std::min)(gridWidth - 1, right) / chunkSize;
-    const int firstRow = (std::max)(0, top) / chunkSize;
-    const int lastRow = (std::min)(gridHeight - 1, bottom) / chunkSize;
-    for (int row = firstRow; row <= lastRow; ++row) {
-        for (int column = firstColumn; column <= lastColumn; ++column) {
-            flags[row * chunkColumns + column] = true;
-        }
-    }
-}
-
-// Main entry point
-int main(int argc, char* argv[]) {
-    if (SDL_Init(SDL_INIT_VIDEO) < 0) {
-        std::cerr << "SDL could not initialize! SDL Error: " << SDL_GetError() << std::endl;
+int main(int, char **) {
+    if (SDL_Init(SDL_INIT_VIDEO) != 0)
         return 1;
-    }
-
-    SDL_Window* window = SDL_CreateWindow("Grid-Based Sand Simulation",
-        SDL_WINDOWPOS_CENTERED,
-        SDL_WINDOWPOS_CENTERED,
-        SCREEN_WIDTH,
-        SCREEN_HEIGHT,
-        SDL_WINDOW_SHOWN);
-
+    SDL_Window *window = SDL_CreateWindow("SandEngine", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, 1240,
+                                          760, SDL_WINDOW_RESIZABLE);
     if (!window) {
-        std::cerr << "Window could not be created! SDL Error: " << SDL_GetError() << std::endl;
         SDL_Quit();
         return 1;
     }
-
-    SDL_Renderer* renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-    if (!renderer) {
-        std::cerr << "Renderer could not be created! SDL Error: " << SDL_GetError() << std::endl;
+    SDL_SetWindowMinimumSize(window, 900, 620);
+    IMGUI_CHECKVERSION();
+    ImGui::CreateContext();
+    auto &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
+    io.IniFilename = nullptr;
+    ImGui::StyleColorsDark();
+    auto &style = ImGui::GetStyle();
+    style.FrameRounding = 4;
+    style.ChildRounding = 6;
+    style.WindowPadding = {14, 12};
+    style.FramePadding = {8, 5};
+    style.ItemSpacing = {7, 6};
+    style.Colors[ImGuiCol_Header] = {.12f, .34f, .33f, 1};
+    style.Colors[ImGuiCol_CheckMark] = {.4f, .88f, .74f, 1};
+    Display display{window};
+    if (!display.open(true) && !display.open(false)) {
+        SDL_Log("Renderer: %s", SDL_GetError());
+        ImGui::DestroyContext();
         SDL_DestroyWindow(window);
         SDL_Quit();
         return 1;
     }
 
-    std::vector<Material> grid(gridWidth * gridHeight, Material::Empty);
-    Circle circle{ SCREEN_WIDTH * 0.5f, 100.0f, 24, 120.0f, 0.0f };
-    const TerrainCollision overlapsTerrain = [&](const Circle& body) {
-        const int minX = (std::max)(0, static_cast<int>(std::floor((body.x - body.radius) / cellSize)));
-        const int maxX = (std::min)(gridWidth - 1, static_cast<int>((body.x + body.radius) / cellSize));
-        const int minY = (std::max)(0, static_cast<int>(std::floor((body.y - body.radius) / cellSize)));
-        const int maxY = (std::min)(gridHeight - 1, static_cast<int>((body.y + body.radius) / cellSize));
-        for (int y = minY; y <= maxY; ++y) {
-            for (int x = minX; x <= maxX; ++x) {
-                const Material material = grid[index(x, y)];
-                if ((material == Material::Sand || material == Material::Stone) &&
-                    circleIntersectsCell(body, x, y, cellSize)) return true;
-            }
-        }
-        return false;
+    Scene scene;
+    Material brush = Material::Sand;
+    int radius = 2, slot = 1;
+    bool paused = false, emit = false, diagnostics = true, markers = true, running = true;
+    float speed = 1, zoom = 1, cameraX = .5f, cameraY = .5f;
+    double accumulator = 0, lastTickMs = 0;
+    const double frequency = static_cast<double>(SDL_GetPerformanceFrequency());
+    Uint64 previous = SDL_GetPerformanceCounter();
+    std::string status;
+    auto file = [&] { return "SandEngine-" + std::to_string(slot) + ".sand"; };
+    auto save = [&] { status = scene.save(file()) ? "Saved " + file() : "Save failed: " + file(); };
+    auto load = [&] {
+        if (scene.load(file())) {
+            status = "Loaded " + file();
+            paused = true;
+            accumulator = 0;
+        } else
+            status = "Cannot load " + file();
     };
-    const auto cellIsEmpty = [&](int x, int y) {
-        return grid[index(x, y)] == Material::Empty &&
-            !circleIntersectsCell(circle, x, y, cellSize);
+    auto reset = [&] {
+        scene = Scene{};
+        paused = true;
+        accumulator = 0;
+        status = "Scene reset";
     };
-    // Fixed seed reproduces the same physics for the same inputs on each tick.
-    constexpr std::uint32_t simulationSeed = 12345;
-    std::mt19937 random(simulationSeed);
-    ChunkFlags active{};
-    bool scanLeftToRight = true;
-
-    bool quit = false;
-    bool mouseHeld = false;
-    SDL_Event event;
-
-    constexpr double dt = 1.0 / 60.0;
-    double accumulator = 0.0;
-    const double performanceFrequency = static_cast<double>(SDL_GetPerformanceFrequency());
-    Uint64 previousCounter = SDL_GetPerformanceCounter();
-
-    while (!quit) {
-        const Uint64 currentCounter = SDL_GetPerformanceCounter();
-        const double frameTime = static_cast<double>(currentCounter - previousCounter) / performanceFrequency;
-        previousCounter = currentCounter;
-        accumulator += (std::min)(frameTime, 0.25);
-
-        // --- HANDLE EVENTS ---
+    std::vector<Uint32> pixels(gridWidth * gridHeight);
+    while (running) {
+        SDL_Event event;
         while (SDL_PollEvent(&event)) {
-            if (event.type == SDL_QUIT) {
-                quit = true;
-            }
-            if (event.type == SDL_MOUSEBUTTONDOWN && event.button.button == SDL_BUTTON_LEFT) {
-                mouseHeld = true;
-            }
-            if (event.type == SDL_MOUSEBUTTONUP && event.button.button == SDL_BUTTON_LEFT) {
-                mouseHeld = false;
-            }
+            ImGui_ImplSDL2_ProcessEvent(&event);
+            if (event.type == SDL_QUIT)
+                running = false;
         }
-
-        if (quit) {
+        if (!running)
             break;
+        auto now = SDL_GetPerformanceCounter();
+        double elapsed = (std::min)(.25, (now - previous) / frequency);
+        previous = now;
+        ImGui_ImplSDLRenderer2_NewFrame();
+        ImGui_ImplSDL2_NewFrame();
+        ImGui::NewFrame();
+        bool step = false, switchRenderer = false;
+        ImGui::SetNextWindowPos({0, 0});
+        ImGui::SetNextWindowSize(io.DisplaySize);
+        ImGui::Begin("SandEngine", nullptr,
+                     ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoMove);
+        if (ImGui::BeginMenuBar()) {
+            ImGui::TextColored({.45f, .92f, .77f, 1}, "SandEngine");
+            ImGui::Separator();
+            if (ImGui::BeginMenu("File")) {
+                ImGui::SliderInt("Scene slot", &slot, 1, 9);
+                if (ImGui::MenuItem("Save scene"))
+                    save();
+                if (ImGui::MenuItem("Load scene"))
+                    load();
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Simulation")) {
+                if (ImGui::MenuItem(paused ? "Play" : "Pause", "Space"))
+                    paused = !paused;
+                if (ImGui::MenuItem("Single step", "N"))
+                    step = true;
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("View")) {
+                ImGui::MenuItem("Diagnostics", nullptr, &diagnostics);
+                ImGui::MenuItem("Emitter markers", nullptr, &markers);
+                if (ImGui::MenuItem("Fit world")) {
+                    zoom = 1;
+                    cameraX = cameraY = .5f;
+                }
+                ImGui::EndMenu();
+            }
+            if (ImGui::BeginMenu("Debug")) {
+                if (ImGui::MenuItem(display.accelerated ? "Use software renderer"
+                                                        : "Use accelerated renderer"))
+                    switchRenderer = true;
+                ImGui::EndMenu();
+            }
+            ImGui::EndMenuBar();
         }
-
-        int mouseX, mouseY;
-        SDL_GetMouseState(&mouseX, &mouseY);
-
-        while (accumulator >= dt) {
-            // --- SPAWN SAND WHERE MOUSE IS HELD ---
-            if (mouseHeld) {
-                int gx = mouseX / cellSize;
-                int gy = mouseY / cellSize;
-                // You can spawn a "cluster" for a thicker stream of sand:
-                for (int oy = -1; oy <= 1; ++oy) {
-                    for (int ox = -1; ox <= 1; ++ox) {
-                        int sx = gx + ox;
-                        int sy = gy + oy;
-                        if (sx >= 0 && sx < gridWidth && sy >= 0 && sy < gridHeight &&
-                            cellIsEmpty(sx, sy)) {
-                            grid[index(sx, sy)] = Material::Sand;
-                            wakeRegion(active, sx, sy, sx, sy);
-                        }
-                    }
-                }
-            }
-
-            const Circle previousCircle = circle;
-            updateCirclePhysics(circle, SCREEN_WIDTH, SCREEN_HEIGHT, static_cast<float>(dt), overlapsTerrain);
-
-            if (circle.x != previousCircle.x || circle.y != previousCircle.y) {
-                // Only the old footprint can expose a newly available destination.
-                const int left = static_cast<int>((previousCircle.x - circle.radius) / cellSize);
-                const int right = static_cast<int>((previousCircle.x + circle.radius) / cellSize);
-                const int top = static_cast<int>((previousCircle.y - circle.radius) / cellSize);
-                const int bottom = static_cast<int>((previousCircle.y + circle.radius) / cellSize);
-                wakeRegion(active, left - 1, top - 1, right + 1, bottom);
-            }
-
-            ChunkFlags nextActive{};
-            const int stepX = scanLeftToRight ? 1 : -1;
-            for (int y = gridHeight - 2; y >= 0; --y) {
-                const int chunkRow = y / chunkSize;
-                // Skip a whole band when none of its chunks can change.
-                if (y == gridHeight - 2 || y % chunkSize == chunkSize - 1) {
-                    const auto first = active.begin() + chunkRow * chunkColumns;
-                    if (std::find(first, first + chunkColumns, true) == first + chunkColumns) {
-                        y = chunkRow * chunkSize;
-                        continue;
-                    }
-                }
-                for (int n = 0; n < chunkColumns; ++n) {
-                    const int column = scanLeftToRight ? n : chunkColumns - 1 - n;
-                    if (!active[chunkRow * chunkColumns + column]) continue;
-
-                    const int left = column * chunkSize;
-                    const int right = (std::min)(left + chunkSize, gridWidth);
-                    const int start = scanLeftToRight ? left : right - 1;
-                    const int end = scanLeftToRight ? right : left - 1;
-                    for (int x = start; x != end; x += stepX) {
-                        if (grid[index(x, y)] != Material::Sand) continue;
-
-                        int destination = x;
-                        if (!cellIsEmpty(x, y + 1)) {
-                            const int direction = (random() & 1u) == 0 ? -1 : 1;
-                            destination = x + direction;
-                            if (destination < 0 || destination >= gridWidth ||
-                                !cellIsEmpty(destination, y + 1)) {
-                                destination = x - direction;
-                                if (destination < 0 || destination >= gridWidth ||
-                                    !cellIsEmpty(destination, y + 1)) continue;
-                            }
-                        }
-
-                        grid[index(destination, y + 1)] = Material::Sand;
-                        grid[index(x, y)] = Material::Empty;
-                        // Grains above the vacancy can still move in this bottom-up pass.
-                        wakeRegion(active, x - 1, y - 1, x + 1, y);
-                        wakeRegion(nextActive, x - 1, y - 1, x + 1, y + 1);
-                    }
-                }
-            }
-            active = nextActive;
-            scanLeftToRight = !scanLeftToRight;
-            accumulator -= dt;
+        if (!io.WantTextInput && !ImGui::IsAnyItemActive()) {
+            if (ImGui::IsKeyPressed(ImGuiKey_Space, false))
+                paused = !paused;
+            if (ImGui::IsKeyPressed(ImGuiKey_N, false))
+                step = true;
+            for (int i = 1; i <= 9; ++i)
+                if (ImGui::IsKeyPressed(ImGuiKey(ImGuiKey_0 + i)))
+                    brush = Material(i);
+            if (ImGui::IsKeyPressed(ImGuiKey_0))
+                brush = Material::Lava;
+            if (ImGui::IsKeyPressed(ImGuiKey_Minus))
+                brush = Material::Metal;
+            if (ImGui::IsKeyPressed(ImGuiKey_Equal))
+                brush = Material::Ash;
         }
+        if (ImGui::Button(paused ? "Play" : "Pause"))
+            paused = !paused;
+        ImGui::SameLine();
+        if (ImGui::Button("Step"))
+            step = true;
+        ImGui::SameLine();
+        if (ImGui::Button("Reset"))
+            ImGui::OpenPopup("Reset scene?");
+        if (ImGui::BeginPopupModal("Reset scene?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+            ImGui::TextUnformatted("Clear the world and all emitters?");
+            if (ImGui::Button("Clear scene")) {
+                reset();
+                ImGui::CloseCurrentPopup();
+            }
+            ImGui::SameLine();
+            if (ImGui::Button("Cancel"))
+                ImGui::CloseCurrentPopup();
+            ImGui::EndPopup();
+        }
+        ImGui::SameLine();
+        if (ImGui::Button("Save"))
+            save();
+        ImGui::SameLine();
+        if (ImGui::Button("Load"))
+            load();
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s  |  %s", paused ? "Paused" : "Running", file().c_str());
+        ImGui::Separator();
+        ImGui::BeginChild("Palette", {168, -26}, ImGuiChildFlags_Borders);
+        ImGui::SeparatorText("Materials");
+        for (int i = 1; i <= int(Material::Ash); ++i) {
+            auto m = Material(i);
+            auto p = properties(m);
+            ImGui::ColorButton(p.name, {p.r / 255.f, p.g / 255.f, p.b / 255.f, 1},
+                               ImGuiColorEditFlags_NoTooltip, {13, 13});
+            if (ImGui::IsItemClicked())
+                brush = m;
+            ImGui::SameLine();
+            if (ImGui::Selectable(p.name, m == brush))
+                brush = m;
+        }
+        ImGui::SeparatorText("Brush");
+        ImGui::SetNextItemWidth(-1);
+        ImGui::SliderInt("##radius", &radius, 1, 24, "Radius %d");
+        ImGui::Checkbox("Place emitters", &emit);
+        if (ImGui::Button("Clear emitters"))
+            scene.emitters.clear();
+        ImGui::EndChild();
+        ImGui::SameLine();
 
-        // --- RENDERING ---
-        SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); // Black background
-        SDL_RenderClear(renderer);
-
-        SDL_SetRenderDrawColor(renderer, 194, 178, 128, 255); // Sand color (light brown)
-        for (int y = 0; y < gridHeight; ++y) {
+        float width = ImGui::GetContentRegionAvail().x - (diagnostics ? 218.f : 0.f);
+        ImGui::BeginChild("World", {width, -26}, ImGuiChildFlags_Borders);
+        ImGui::SeparatorText("Simulation world");
+        ImVec2 origin = ImGui::GetCursorScreenPos(), avail = ImGui::GetContentRegionAvail();
+        float fit = (std::min)(avail.x / SCREEN_WIDTH, avail.y / SCREEN_HEIGHT);
+        ImVec2 size{SCREEN_WIDTH * fit, SCREEN_HEIGHT * fit};
+        origin.x += (avail.x - size.x) / 2;
+        origin.y += (avail.y - size.y) / 2;
+        ImGui::SetCursorScreenPos(origin);
+        ImGui::InvisibleButton("Canvas", size,
+                               ImGuiButtonFlags_MouseButtonLeft | ImGuiButtonFlags_MouseButtonRight);
+        bool hover = ImGui::IsItemHovered();
+        float u = (io.MousePos.x - origin.x) / size.x, v = (io.MousePos.y - origin.y) / size.y;
+        if (hover && io.MouseWheel) {
+            float before = zoom;
+            zoom = (std::max)(1.f, (std::min)(8.f, zoom * std::pow(1.25f, io.MouseWheel)));
+            cameraX += (u - .5f) * (1 / before - 1 / zoom);
+            cameraY += (v - .5f) * (1 / before - 1 / zoom);
+        }
+        if (hover && ImGui::IsMouseDown(ImGuiMouseButton_Middle)) {
+            cameraX -= io.MouseDelta.x / (size.x * zoom);
+            cameraY -= io.MouseDelta.y / (size.y * zoom);
+        }
+        float half = .5f / zoom;
+        cameraX = (std::max)(half, (std::min)(1 - half, cameraX));
+        cameraY = (std::max)(half, (std::min)(1 - half, cameraY));
+        float left = cameraX - half, top = cameraY - half;
+        int gx = int((left + u / zoom) * SCREEN_WIDTH / cellSize),
+            gy = int((top + v / zoom) * SCREEN_HEIGHT / cellSize);
+        bool inspect = hover && gx >= 0 && gy >= 0 && gx < gridWidth && gy < gridHeight;
+        Emitter stamp{gx, gy, radius, brush};
+        bool painting =
+            inspect && ImGui::IsItemActive() && ImGui::IsMouseDown(ImGuiMouseButton_Left) && !emit;
+        if (inspect && ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+            if (emit && scene.emitters.size() < 256)
+                scene.emitters.push_back(stamp);
+            else if (!emit)
+                scene.paint(stamp);
+        }
+        if (paused && painting)
+            scene.paint(stamp);
+        if (inspect && ImGui::IsMouseDown(ImGuiMouseButton_Right))
+            scene.world.power(gx, gy);
+        if (step) {
+            paused = true;
+            accumulator = 1. / 60;
+        } else if (paused)
+            accumulator = 0;
+        else
+            accumulator += elapsed * speed;
+        while (accumulator >= 1. / 60) {
+            auto start = SDL_GetPerformanceCounter();
+            if (painting)
+                scene.paint(stamp);
+            scene.step();
+            lastTickMs = (SDL_GetPerformanceCounter() - start) * 1000. / frequency;
+            accumulator -= 1. / 60;
+        }
+        int occupied = 0;
+        for (int y = 0; y < gridHeight; ++y)
             for (int x = 0; x < gridWidth; ++x) {
-                if (grid[index(x, y)] == Material::Sand) {
-                    SDL_Rect rect = { x * cellSize, y * cellSize, cellSize, cellSize };
-                    SDL_RenderFillRect(renderer, &rect);
+                auto m = scene.world.at(x, y);
+                auto &p = properties(m);
+                occupied += m != Material::Empty;
+                pixels[y * gridWidth + x] =
+                    m == Material::Empty ? 0xff10171c
+                    : scene.world.energized(x, y)
+                        ? 0xffffee4e
+                        : 0xff000000u | (Uint32(p.r) << 16) | (Uint32(p.g) << 8) | p.b;
+            }
+        SDL_UpdateTexture(display.texture, nullptr, pixels.data(), gridWidth * sizeof(Uint32));
+        auto *draw = ImGui::GetWindowDrawList();
+        ImVec2 end{origin.x + size.x, origin.y + size.y};
+        draw->PushClipRect(origin, end, true);
+        // Stretch only the actual cell area; the last screen pixels are outside the grid.
+        float gridU = float(SCREEN_WIDTH) / (gridWidth * cellSize),
+              gridV = float(SCREEN_HEIGHT) / (gridHeight * cellSize);
+        draw->AddRectFilled(origin, end, IM_COL32(16, 23, 28, 255));
+        ImVec2 imgEnd{origin.x + (1 / gridU - left) * zoom * size.x,
+                      origin.y + (1 / gridV - top) * zoom * size.y};
+        draw->AddImage((ImTextureID)(intptr_t)display.texture, origin, imgEnd, {left * gridU, top * gridV},
+                       {1, 1});
+        auto screen = [&](float x, float y) {
+            return ImVec2(origin.x + (x / SCREEN_WIDTH - left) * zoom * size.x,
+                          origin.y + (y / SCREEN_HEIGHT - top) * zoom * size.y);
+        };
+        draw->AddCircle(screen(scene.circle.x, scene.circle.y), scene.circle.radius * fit * zoom,
+                        IM_COL32(110, 190, 240, 255), 40, 2);
+        if (markers)
+            for (auto e : scene.emitters)
+                draw->AddCircle(screen((e.x + .5f) * cellSize, (e.y + .5f) * cellSize), 4,
+                                IM_COL32(255, 218, 125, 255), 12, 2);
+        if (inspect)
+            draw->AddCircle(io.MousePos, (radius + .5f) * cellSize * fit * zoom, IM_COL32(240, 250, 245, 190),
+                            32);
+        draw->PopClipRect();
+        ImGui::EndChild();
+        if (diagnostics) {
+            ImGui::SameLine();
+            ImGui::BeginChild("Inspector", {0, -26}, ImGuiChildFlags_Borders);
+            ImGui::SeparatorText("Diagnostics");
+            ImGui::Text("%.1f FPS", io.Framerate);
+            ImGui::Text("CPU tick   %.2f ms", lastTickMs);
+            ImGui::Text("Cells      %d", gridWidth * gridHeight);
+            ImGui::Text("Occupied   %d", occupied);
+            ImGui::Text("Chunks     %d / %d", scene.world.activeChunks(), scene.world.chunkCount());
+            ImGui::Text("Tick       %llu", (unsigned long long)scene.world.ticks());
+            ImGui::Text("Emitters   %d", (int)scene.emitters.size());
+            ImGui::Text("Renderer   %s", display.accelerated ? "GPU" : "Software");
+            ImGui::SeparatorText("Simulation");
+            ImGui::TextUnformatted("Speed");
+            ImGui::SetNextItemWidth(-1);
+            ImGui::SliderFloat("##speed", &speed, .25f, 4.f, "%.2fx");
+            ImGui::TextUnformatted("Gravity");
+            ImGui::SetNextItemWidth(-1);
+            if (ImGui::Combo("##gravity", &scene.gravity, "Off\0Half\0Normal\0"))
+                scene.world.wake(0, 0, gridWidth - 1, gridHeight - 1);
+            ImGui::SeparatorText("Cell inspector");
+            if (inspect) {
+                ImGui::Text("%s   (%d, %d)", properties(scene.world.at(gx, gy)).name, gx, gy);
+                ImGui::Text("%.1f C", scene.world.temperature(gx, gy));
+            } else
+                ImGui::TextDisabled("Hover over the world");
+            ImGui::SeparatorText("Camera");
+            ImGui::Text("Zoom   %.2fx", zoom);
+            if (ImGui::Button("Fit world")) {
+                zoom = 1;
+                cameraX = cameraY = .5f;
+            }
+            ImGui::EndChild();
+        }
+        ImGui::TextDisabled("%s", status.empty()
+                                      ? "Left: paint   Right: power metal   Wheel: zoom   Middle drag: pan"
+                                      : status.c_str());
+        ImGui::End();
+        ImGui::Render();
+        SDL_SetRenderDrawColor(display.renderer, 17, 21, 25, 255);
+        SDL_RenderClear(display.renderer);
+        ImGui_ImplSDLRenderer2_RenderDrawData(ImGui::GetDrawData(), display.renderer);
+        SDL_RenderPresent(display.renderer);
+        if (switchRenderer) {
+            bool gpu = !display.accelerated;
+            display.close();
+            if (!display.open(gpu)) {
+                status = "Requested renderer unavailable";
+                if (!display.open(!gpu)) {
+                    SDL_Log("Renderer: %s", SDL_GetError());
+                    running = false;
                 }
             }
+            previous = SDL_GetPerformanceCounter();
         }
-
-        SDL_SetRenderDrawColor(renderer, 110, 190, 240, 255);
-        drawCircle(renderer, static_cast<int>(std::lround(circle.x)),
-            static_cast<int>(std::lround(circle.y)), circle.radius);
-
-        SDL_RenderPresent(renderer);
     }
-
-    SDL_DestroyRenderer(renderer);
+    if (display.renderer)
+        display.close();
+    ImGui::DestroyContext();
     SDL_DestroyWindow(window);
     SDL_Quit();
-
     return 0;
 }
