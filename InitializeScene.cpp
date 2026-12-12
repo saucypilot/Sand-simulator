@@ -1,6 +1,7 @@
 #include <SDL.h>
 #include <cstdint>
 #include <iostream>
+#include <random>
 #include <vector>
 
 const int SCREEN_WIDTH = 1600;
@@ -50,6 +51,10 @@ int main(int argc, char* argv[]) {
     }
 
     std::vector<Material> grid(gridWidth * gridHeight, Material::Empty);
+    // Fixed seed reproduces the same physics for the same inputs on each tick.
+    constexpr std::uint32_t simulationSeed = 12345;
+    std::mt19937 random(simulationSeed);
+    bool scanLeftToRight = true;
 
     bool quit = false;
     bool mouseHeld = false;
@@ -88,27 +93,35 @@ int main(int argc, char* argv[]) {
         }
 
         // --- SAND PHYSICS: Bottom-up update ---
+        const int startX = scanLeftToRight ? 0 : gridWidth - 1;
+        const int endX = scanLeftToRight ? gridWidth : -1;
+        const int stepX = scanLeftToRight ? 1 : -1;
         for (int y = gridHeight - 2; y >= 0; --y) {
-            for (int x = 0; x < gridWidth; ++x) {
+            for (int x = startX; x != endX; x += stepX) {
                 if (grid[index(x, y)] == Material::Sand) {
                     // Move down if possible
                     if (grid[index(x, y + 1)] == Material::Empty) {
                         grid[index(x, y + 1)] = Material::Sand;
                         grid[index(x, y)] = Material::Empty;
                     }
-                    // Or diagonally down-left
-                    else if (x > 0 && grid[index(x - 1, y + 1)] == Material::Empty) {
-                        grid[index(x - 1, y + 1)] = Material::Sand;
-                        grid[index(x, y)] = Material::Empty;
-                    }
-                    // Or diagonally down-right
-                    else if (x < gridWidth - 1 && grid[index(x + 1, y + 1)] == Material::Empty) {
-                        grid[index(x + 1, y + 1)] = Material::Sand;
-                        grid[index(x, y)] = Material::Empty;
+                    else {
+                        // Use a generator bit for a reproducible, equal preference.
+                        const int firstDirection = (random() & 1u) == 0 ? -1 : 1;
+                        for (int attempt = 0; attempt < 2; ++attempt) {
+                            const int direction = attempt == 0 ? firstDirection : -firstDirection;
+                            const int nextX = x + direction;
+                            if (nextX >= 0 && nextX < gridWidth &&
+                                grid[index(nextX, y + 1)] == Material::Empty) {
+                                grid[index(nextX, y + 1)] = Material::Sand;
+                                grid[index(x, y)] = Material::Empty;
+                                break;
+                            }
+                        }
                     }
                 }
             }
         }
+        scanLeftToRight = !scanLeftToRight;
 
         // --- RENDERING ---
         SDL_SetRenderDrawColor(renderer, 0, 0, 0, 255); // Black background
